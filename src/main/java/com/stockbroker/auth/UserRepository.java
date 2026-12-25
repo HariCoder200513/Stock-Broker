@@ -75,6 +75,18 @@ public class UserRepository {
                 .optional();
     }
 
+    public void markEmailVerified(UUID userId) {
+        jdbcClient.sql("""
+                UPDATE users
+                SET status = :status,
+                    updated_at = now()
+                WHERE id = :id
+                """)
+                .param("status", UserStatus.EMAIL_VERIFIED.name())
+                .param("id", userId)
+                .update();
+    }
+
     private User mapRow(ResultSet rs, int rowNum) throws SQLException {
         Timestamp lockedTs = rs.getTimestamp("locked_until");
         return new User(

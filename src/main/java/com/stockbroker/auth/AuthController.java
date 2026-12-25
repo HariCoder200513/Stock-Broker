@@ -7,8 +7,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.stockbroker.auth.AuthService.MessageResponse;
 import com.stockbroker.auth.AuthService.RegisterRequest;
 import com.stockbroker.auth.AuthService.RegisterResponse;
+import com.stockbroker.auth.AuthService.VerifyEmailRequest;
 
 import jakarta.validation.Valid;
 
@@ -29,5 +31,11 @@ public class AuthController {
     public ResponseEntity<RegisterResponse> register(@Valid @RequestBody RegisterRequest request) {
         RegisterResponse response = authService.register(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @PostMapping("/verify-email")
+    public MessageResponse verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
+        authService.verifyEmail(request.token());
+        return new MessageResponse("Email verified successfully.");
     }
 }

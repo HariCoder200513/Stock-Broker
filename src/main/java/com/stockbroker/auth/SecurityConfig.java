@@ -26,7 +26,11 @@ public class SecurityConfig {
         http
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health", "/api/v1/auth/register").permitAll()
+                        .requestMatchers(
+                                "/actuator/health",
+                                "/api/v1/auth/register",
+                                "/api/v1/auth/verify-email"
+                        ).permitAll()
                         .anyRequest().authenticated()
                 );
         return http.build();
