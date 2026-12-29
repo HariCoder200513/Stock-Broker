@@ -3,6 +3,7 @@ package com.stockbroker.auth;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -83,6 +84,38 @@ public class UserRepository {
                 WHERE id = :id
                 """)
                 .param("status", UserStatus.EMAIL_VERIFIED.name())
+                .param("id", userId)
+                .update();
+    }
+
+    public int recordFailedLogin(UUID userId, int maxAttempts, Instant lockUntil) {
+        Integer attempts = jdbcClient.sql("""
+                UPDATE users
+                SET failed_login_attempts = failed_login_attempts + 1,
+                    locked_until = CASE
+                        WHEN failed_login_attempts + 1 >= :maxAttempts THEN :lockUntil
+                        ELSE locked_until
+                    END,
+                    updated_at = now()
+                WHERE id = :id
+                RETURNING failed_login_attempts
+                """)
+                .param("maxAttempts", maxAttempts)
+                .param("lockUntil", Timestamp.from(lockUntil))
+                .param("id", userId)
+                .query(Integer.class)
+                .single();
+        return attempts != null ? attempts : 0;
+    }
+
+    public void resetFailedLogins(UUID userId) {
+        jdbcClient.sql("""
+                UPDATE users
+                SET failed_login_attempts = 0,
+                    locked_until = NULL,
+                    updated_at = now()
+                WHERE id = :id
+                """)
                 .param("id", userId)
                 .update();
     }
