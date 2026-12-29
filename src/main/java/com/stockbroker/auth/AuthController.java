@@ -12,12 +12,15 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.stockbroker.account.TradingAccountRepository;
 import com.stockbroker.auth.AuthService.LoginRequest;
 import com.stockbroker.auth.AuthService.MeResponse;
 import com.stockbroker.auth.AuthService.MessageResponse;
 import com.stockbroker.auth.AuthService.RegisterRequest;
 import com.stockbroker.auth.AuthService.RegisterResponse;
+import com.stockbroker.auth.AuthService.TradingAccountSummary;
 import com.stockbroker.auth.AuthService.VerifyEmailRequest;
+import com.stockbroker.kyc.KycService;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -30,9 +33,17 @@ import jakarta.validation.Valid;
 public class AuthController {
 
     private final AuthService authService;
+    private final KycService kycService;
+    private final TradingAccountRepository accountRepository;
 
-    public AuthController(AuthService authService) {
+    public AuthController(
+            AuthService authService,
+            KycService kycService,
+            TradingAccountRepository accountRepository
+    ) {
         this.authService = authService;
+        this.kycService = kycService;
+        this.accountRepository = accountRepository;
     }
 
     @GetMapping("/csrf")
@@ -44,14 +55,20 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<RegisterResponse> register(@Valid @RequestBody RegisterRequest request) {
-        RegisterResponse response = authService.register(request);
+    public ResponseEntity<RegisterResponse> register(
+            @Valid @RequestBody RegisterRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        RegisterResponse response = authService.register(request, httpRequest.getRemoteAddr());
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     @PostMapping("/verify-email")
-    public MessageResponse verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
-        authService.verifyEmail(request.token());
+    public MessageResponse verifyEmail(
+            @Valid @RequestBody VerifyEmailRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        authService.verifyEmail(request.token(), httpRequest.getRemoteAddr());
         return new MessageResponse("Email verified successfully.");
     }
 
@@ -62,20 +79,36 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public MessageResponse logout(HttpServletRequest httpRequest) {
-        authService.logout(httpRequest);
+    public MessageResponse logout(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            HttpServletRequest httpRequest
+    ) {
+        authService.logout(principal, httpRequest, httpRequest.getRemoteAddr());
         return new MessageResponse("Logged out successfully.");
     }
 
     @GetMapping("/me")
     public MeResponse me(@AuthenticationPrincipal AuthenticatedUser principal) {
         User user = authService.getRequiredUser(principal.userId());
+        String kycStatus = kycService.getKycStatus(user.id()).name();
+        TradingAccountSummary accountSummary = accountRepository.findByUserId(user.id())
+                .map(acc -> new TradingAccountSummary(
+                        acc.id(),
+                        acc.accountNumber(),
+                        acc.currency(),
+                        acc.status().name(),
+                        acc.createdAt()
+                ))
+                .orElse(null);
+
         return new MeResponse(
                 user.id(),
                 user.fullName(),
                 user.email(),
                 user.role().name(),
-                user.status().name()
+                user.status().name(),
+                kycStatus,
+                accountSummary
         );
     }
 }

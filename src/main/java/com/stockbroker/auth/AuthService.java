@@ -3,6 +3,7 @@ package com.stockbroker.auth;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +19,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.stockbroker.common.ApiException;
+import com.stockbroker.common.AuditEventType;
+import com.stockbroker.common.AuditService;
 import com.stockbroker.common.TokenHasher;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,6 +40,7 @@ public class AuthService {
     private final EmailVerificationTokenRepository tokenRepository;
     private final VerificationEmailSender emailSender;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
     private final LoginRateLimiter rateLimiter;
     private final SessionRegistry sessionRegistry;
     private final long verificationTokenTtlHours;
@@ -48,6 +52,7 @@ public class AuthService {
             EmailVerificationTokenRepository tokenRepository,
             VerificationEmailSender emailSender,
             PasswordEncoder passwordEncoder,
+            AuditService auditService,
             LoginRateLimiter rateLimiter,
             SessionRegistry sessionRegistry,
             @Value("${app.auth.verification-token-ttl-hours:24}") long verificationTokenTtlHours,
@@ -58,6 +63,7 @@ public class AuthService {
         this.tokenRepository = tokenRepository;
         this.emailSender = emailSender;
         this.passwordEncoder = passwordEncoder;
+        this.auditService = auditService;
         this.rateLimiter = rateLimiter;
         this.sessionRegistry = sessionRegistry;
         this.verificationTokenTtlHours = verificationTokenTtlHours;
@@ -90,11 +96,21 @@ public class AuthService {
             String fullName,
             String email,
             String role,
-            String status
+            String userStatus,
+            String kycStatus,
+            TradingAccountSummary tradingAccount
+    ) {}
+
+    public record TradingAccountSummary(
+            UUID id,
+            String accountNumber,
+            String currency,
+            String status,
+            Instant createdAt
     ) {}
 
     @Transactional
-    public RegisterResponse register(RegisterRequest request) {
+    public RegisterResponse register(RegisterRequest request, String ipAddress) {
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
         String normalizedPhone = request.phoneNumber().trim();
 
@@ -120,6 +136,13 @@ public class AuthService {
         Instant expiresAt = Instant.now().plus(verificationTokenTtlHours, ChronoUnit.HOURS);
         tokenRepository.insert(user.id(), tokenHash, expiresAt);
 
+        auditService.record(
+                user.id(),
+                AuditEventType.USER_REGISTERED,
+                Map.of("role", user.role().name()),
+                ipAddress
+        );
+
         emailSender.sendVerificationEmail(user.id(), user.email(), rawToken);
 
         return new RegisterResponse(
@@ -130,7 +153,7 @@ public class AuthService {
     }
 
     @Transactional
-    public void verifyEmail(String rawToken) {
+    public void verifyEmail(String rawToken, String ipAddress) {
         String tokenHash = TokenHasher.sha256Hex(rawToken.trim());
         UUID userId = tokenRepository.consumeValidToken(tokenHash)
                 .orElseThrow(() -> new ApiException(
@@ -140,6 +163,7 @@ public class AuthService {
                 ));
 
         userRepository.markEmailVerified(userId);
+        auditService.record(userId, AuditEventType.EMAIL_VERIFIED, Map.of(), ipAddress);
     }
 
     public AuthenticatedUser login(LoginRequest request, HttpServletRequest httpRequest, String ipAddress) {
@@ -155,24 +179,36 @@ public class AuthService {
 
         User user = userRepository.findByEmail(normalizedEmail).orElse(null);
         if (user == null) {
+            auditService.record(null, AuditEventType.LOGIN_FAILED,
+                    Map.of("reason", "UNKNOWN_ACCOUNT"), ipAddress);
             throw invalidCredentials();
         }
 
         Instant now = Instant.now();
         if (user.lockedUntil() != null && user.lockedUntil().isAfter(now)) {
+            auditService.record(user.id(), AuditEventType.LOGIN_FAILED,
+                    Map.of("reason", "ACCOUNT_LOCKED"), ipAddress);
             throw invalidCredentials();
         }
 
         if (!passwordEncoder.matches(request.password(), user.passwordHash())) {
-            userRepository.recordFailedLogin(
+            int attempts = userRepository.recordFailedLogin(
                     user.id(),
                     maxFailedAttempts,
                     now.plus(lockoutMinutes, ChronoUnit.MINUTES)
             );
+            auditService.record(user.id(), AuditEventType.LOGIN_FAILED,
+                    Map.of("attempts", attempts), ipAddress);
+            if (attempts >= maxFailedAttempts) {
+                auditService.record(user.id(), AuditEventType.ACCOUNT_LOCKED,
+                        Map.of("lockoutMinutes", lockoutMinutes), ipAddress);
+            }
             throw invalidCredentials();
         }
 
         if (user.status() != UserStatus.EMAIL_VERIFIED) {
+            auditService.record(user.id(), AuditEventType.LOGIN_FAILED,
+                    Map.of("reason", "EMAIL_NOT_VERIFIED"), ipAddress);
             throw invalidCredentials();
         }
 
@@ -198,16 +234,20 @@ public class AuthService {
         session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, context);
         sessionRegistry.registerNewSession(session.getId(), principal);
 
+        auditService.record(user.id(), AuditEventType.LOGIN_SUCCESS, Map.of(), ipAddress);
         return principal;
     }
 
-    public void logout(HttpServletRequest request) {
+    public void logout(AuthenticatedUser principal, HttpServletRequest request, String ipAddress) {
         HttpSession session = request.getSession(false);
         if (session != null) {
             sessionRegistry.removeSessionInformation(session.getId());
             session.invalidate();
         }
         SecurityContextHolder.clearContext();
+        if (principal != null) {
+            auditService.record(principal.userId(), AuditEventType.LOGOUT, Map.of(), ipAddress);
+        }
     }
 
     public void revokeAllSessions(UUID userId) {
